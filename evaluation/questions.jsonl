@@ -1,0 +1,3 @@
+{"question":"How long are personnel records kept after employment ends?","expected_filenames":["employee-handbook.txt"],"expected_answer_phrases":["seven years"]}
+{"question":"How many days of annual leave are included in the standard allowance?","expected_filenames":["employee-handbook.txt"],"expected_answer_phrases":["twenty days","20 days"]}
+{"question":"What should staff do if they suspect a security incident?","expected_filenames":["security-baseline.md"],"expected_answer_phrases":["report","security operations"]}
