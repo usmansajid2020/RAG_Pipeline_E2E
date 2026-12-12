@@ -23,7 +23,8 @@ async def extract_text(upload: UploadFile, max_bytes: int) -> str:
             ),
         )
 
-    content = await upload.read()
+    upload.file.seek(0)
+    content = upload.file.read(max_bytes + 1)
     if not content:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
     if len(content) > max_bytes:
@@ -38,7 +39,17 @@ async def extract_text(upload: UploadFile, max_bytes: int) -> str:
             )
         elif extension == ".docx":
             document = Document(BytesIO(content))
-            text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+            sections: list[str] = [
+                paragraph.text for paragraph in document.paragraphs if paragraph.text.strip()
+            ]
+            for table in document.tables:
+                for row in table.rows:
+                    row_text = " | ".join(
+                        cell.text.strip() for cell in row.cells if cell.text.strip()
+                    )
+                    if row_text:
+                        sections.append(row_text)
+            text = "\n".join(sections)
         else:
             text = content.decode("utf-8-sig")
     except (

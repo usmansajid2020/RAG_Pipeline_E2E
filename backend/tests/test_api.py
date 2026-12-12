@@ -161,3 +161,12 @@ def test_upload_rejects_unsupported_file_types():
         )
 
     assert response.status_code == 415
+
+
+def test_ask_rejects_blank_question():
+    client, _ = build_client()
+
+    with client:
+        response = client.post("/api/ask", json={"question": "   "})
+
+    assert response.status_code == 422

@@ -50,13 +50,16 @@ function App() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [workspaceStatus, setWorkspaceStatus] = useState<"checking" | "connected" | "offline">("checking");
   const fileInput = useRef<HTMLInputElement>(null);
   const transcript = useRef<HTMLDivElement>(null);
 
   async function refreshDocuments() {
     try {
       setDocuments(await request<DocumentSummary[]>("/api/documents"));
+      setWorkspaceStatus("connected");
     } catch (reason) {
+      setWorkspaceStatus("offline");
       setError(reason instanceof Error ? reason.message : "Could not load documents.");
     }
   }
@@ -126,7 +129,9 @@ function App() {
           <span>fieldnotes<span className="brand-period">.</span></span>
         </a>
         <div className="topbar-right">
-          <span className="system-status"><i /> Local workspace</span>
+          <span className={`system-status ${workspaceStatus}`}>
+            <i /> {workspaceStatus === "checking" ? "Checking workspace" : workspaceStatus === "connected" ? "Local workspace" : "Workspace offline"}
+          </span>
           <a className="api-link" href="http://localhost:8000/docs" target="_blank" rel="noreferrer">API docs <ArrowUp size={13} /></a>
         </div>
       </header>
@@ -150,7 +155,16 @@ function App() {
             />
           </div>
 
-          <button className="upload-card" onClick={() => fileInput.current?.click()} disabled={uploading}>
+          <button
+            className="upload-card"
+            onClick={() => fileInput.current?.click()}
+            onDragOver={(event) => event.preventDefault()}
+            onDrop={(event) => {
+              event.preventDefault();
+              void uploadFile(event.dataTransfer.files?.[0]);
+            }}
+            disabled={uploading}
+          >
             <span className="upload-icon"><FileUp size={18} /></span>
             <span className="upload-copy">
               <strong>{uploading ? "Adding to library…" : "Add a document"}</strong>

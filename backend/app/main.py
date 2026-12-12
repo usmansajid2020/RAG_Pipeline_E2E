@@ -5,6 +5,7 @@ from pathlib import Path
 import httpx
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from openai import APIError
 from starlette.concurrency import run_in_threadpool
 
 from app.config import Settings, get_settings
@@ -77,7 +78,15 @@ def create_app(
             raise HTTPException(status_code=400, detail="A filename is required.")
         text = await extract_text(file, max_bytes=config.max_upload_bytes)
         content_type = file.content_type or "application/octet-stream"
-        document = await request.app.state.rag.ingest(filename, content_type, text)
+        try:
+            document = await request.app.state.rag.ingest(filename, content_type, text)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        except (APIError, httpx.HTTPError, RuntimeError) as error:
+            raise HTTPException(
+                status_code=502,
+                detail="The configured model or vector store could not process the document.",
+            ) from error
         return document
 
     @application.delete("/api/documents/{document_id}", status_code=204, tags=["Documents"])
@@ -88,7 +97,13 @@ def create_app(
 
     @application.post("/api/ask", response_model=AskResponse, tags=["Question answering"])
     async def ask_question(request: Request, question: AskRequest):
-        return await request.app.state.rag.ask(question.question, question.top_k)
+        try:
+            return await request.app.state.rag.ask(question.question, question.top_k)
+        except (APIError, httpx.HTTPError, RuntimeError) as error:
+            raise HTTPException(
+                status_code=502,
+                detail="The configured model or vector store could not answer the question.",
+            ) from error
 
     return application
 

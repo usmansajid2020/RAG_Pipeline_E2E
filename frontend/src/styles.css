@@ -29,6 +29,8 @@ button { color: inherit; }
 .topbar-right { display: flex; align-items: center; gap: 24px; color: #68716a; font-size: 12px; }
 .system-status { display: flex; align-items: center; gap: 8px; }
 .system-status i, .privacy-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; background: #65a577; box-shadow: 0 0 0 3px #eaf3eb; }
+.system-status.checking i { background: #b18b52; box-shadow: 0 0 0 3px #f2eadc; }
+.system-status.offline i { background: #b85d50; box-shadow: 0 0 0 3px #f4e4e1; }
 .api-link { color: #647068; text-decoration: none; display: flex; align-items: center; gap: 4px; }
 .workspace { width: 100%; max-width: 1440px; margin: 0 auto; padding: 28px 42px 32px; flex: 1; display: grid; grid-template-columns: 308px minmax(0, 1fr); gap: 25px; min-height: calc(100vh - 66px); }
 .sidebar, .chat-panel { background: var(--paper); border: 1px solid #e8e8e1; border-radius: 13px; }

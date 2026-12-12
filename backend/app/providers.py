@@ -27,7 +27,10 @@ class LLMProvider:
         return [item.embedding for item in response.data]
 
     async def answer(self, question: str, passages: list[tuple[str, str]]) -> str:
-        context = "\n\n".join(f"[{index}] {text}" for index, (_, text) in enumerate(passages, 1))
+        context = "\n\n".join(
+            f"[{index}] Source: {filename}\n{text}"
+            for index, (filename, text) in enumerate(passages, 1)
+        )
         response = await self.client.chat.completions.create(
             model=self.chat_model,
             temperature=0,
