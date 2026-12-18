@@ -17,6 +17,10 @@ type DocumentSummary = {
   filename: string;
   content_type: string;
   chunks: number;
+  content_hash?: string | null;
+  ingested_at?: string | null;
+  embedding_model?: string | null;
+  duplicate?: boolean;
 };
 
 type Source = {
@@ -25,12 +29,25 @@ type Source = {
   chunk_index: number;
   text: string;
   score: number;
+  dense_score?: number | null;
+  lexical_score?: number | null;
+  section?: string | null;
+  page_number?: number | null;
 };
 
 type Message = {
   question: string;
   answer: string;
   sources: Source[];
+  grounded: boolean;
+  citations: number[];
+  latency_ms: number;
+  retrieval: {
+    candidates: number;
+    returned: number;
+    abstained: boolean;
+    top_score?: number | null;
+  };
 };
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -48,6 +65,7 @@ function App() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [question, setQuestion] = useState("");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [workspaceStatus, setWorkspaceStatus] = useState<"checking" | "connected" | "offline">("checking");
@@ -79,7 +97,15 @@ function App() {
     try {
       const body = new FormData();
       body.append("file", file);
-      await request<DocumentSummary>("/api/documents", { method: "POST", body });
+      const uploaded = await request<DocumentSummary>("/api/documents", {
+        method: "POST",
+        body,
+      });
+      setNotice(
+        uploaded.duplicate
+          ? `${uploaded.filename} is already in the library, so it was not indexed twice.`
+          : `${uploaded.filename} indexed as ${uploaded.chunks} passages.`,
+      );
       await refreshDocuments();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Upload failed.");
@@ -107,7 +133,7 @@ function App() {
     setError("");
     setBusy(true);
     try {
-      const result = await request<{ answer: string; sources: Source[] }>("/api/ask", {
+      const result = await request<Omit<Message, "question">>("/api/ask", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question: prompt }),
@@ -132,7 +158,7 @@ function App() {
           <span className={`system-status ${workspaceStatus}`}>
             <i /> {workspaceStatus === "checking" ? "Checking workspace" : workspaceStatus === "connected" ? "Local workspace" : "Workspace offline"}
           </span>
-          <a className="api-link" href="http://localhost:8000/docs" target="_blank" rel="noreferrer">API docs <ArrowUp size={13} /></a>
+          <a className="api-link" href="/docs" target="_blank" rel="noreferrer">API docs <ArrowUp size={13} /></a>
         </div>
       </header>
 
@@ -200,7 +226,7 @@ function App() {
 
           <div className="sidebar-foot">
             <span className="privacy-dot" />
-            <span>Documents stay in your workspace</span>
+            <span>Workspace data stays on this deployment</span>
           </div>
         </aside>
 
@@ -242,6 +268,14 @@ function App() {
                       <div className="answer-content">
                         <div className="answer-label">FIELDNOTES <span>·</span> GROUNDED RESPONSE</div>
                         <p className="answer-text">{message.answer}</p>
+                        <p className={`answer-meta ${message.grounded ? "" : "warning"}`}>
+                          {message.grounded
+                            ? message.retrieval.abstained
+                              ? "Abstained: retrieved evidence was not strong enough."
+                              : `Citations checked · ${message.citations.length} cited source${message.citations.length === 1 ? "" : "s"}`
+                            : "Citation check failed: treat this answer with caution."}
+                          {` · ${Math.round(message.latency_ms)} ms`}
+                        </p>
                         {message.sources.length > 0 && (
                           <div className="sources">
                             <span className="sources-heading">SOURCES <span>{message.sources.length}</span></span>
@@ -251,7 +285,11 @@ function App() {
                                   <span className="citation-number">[{sourceIndex + 1}]</span>
                                   <FileText size={14} />
                                   <span className="source-name">{source.filename}</span>
-                                  <span className="source-score">{source.score.toFixed(2)} score</span>
+                                  <span className="source-score">
+                                    {source.page_number ? `p. ${source.page_number} · ` : ""}
+                                    {source.section ? `${source.section} · ` : ""}
+                                    {source.score.toFixed(2)} relevance
+                                  </span>
                                 </summary>
                                 <p>{source.text}</p>
                               </details>
@@ -267,6 +305,7 @@ function App() {
             )}
           </div>
 
+          {notice && <div className="notice-banner" role="status">{notice}</div>}
           {error && <div className="error-banner" role="alert">{error}</div>}
           <div className="composer-wrap">
             <form className="composer" onSubmit={(event) => void ask(event)}>

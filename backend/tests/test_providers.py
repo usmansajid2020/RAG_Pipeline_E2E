@@ -6,7 +6,7 @@ from app.providers import LLMProvider
 
 
 def test_provider_rejects_unknown_provider():
-    with pytest.raises(ValueError, match="LLM_PROVIDER"):
+    with pytest.raises(ValueError, match="llm_provider"):
         LLMProvider(Settings(llm_provider="other"))
 
 

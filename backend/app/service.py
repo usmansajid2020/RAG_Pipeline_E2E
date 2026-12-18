@@ -1,76 +1,169 @@
+from __future__ import annotations
+
+import hashlib
+import time
+from datetime import UTC, datetime
 from uuid import uuid4
 
 from starlette.concurrency import run_in_threadpool
 
-from app.chunking import split_text
+from app.chunking import ParsedSegment, split_segments, split_text
 from app.config import Settings
-from app.providers import LLMProvider
-from app.vector_store import QdrantStore
+from app.providers import Provider
+from app.retrieval import rank_passages, validate_citations
+from app.vector_store import VectorStore
+
+ABSTENTION = "The uploaded documents do not provide enough information to answer that."
+
+
+def content_hash(segments: list[ParsedSegment]) -> str:
+    digest = hashlib.sha256()
+    for segment in segments:
+        normalized = " ".join(segment.text.split()).casefold()
+        digest.update(normalized.encode("utf-8"))
+        digest.update(b"\0")
+    return digest.hexdigest()
 
 
 class RagService:
-    def __init__(self, settings: Settings, provider: LLMProvider, store: QdrantStore):
+    def __init__(self, settings: Settings, provider: Provider, store: VectorStore):
         self.settings = settings
         self.provider = provider
         self.store = store
 
-    async def ingest(self, filename: str, content_type: str, text: str) -> dict:
-        chunks = split_text(
-            text,
+    async def ingest_segments(
+        self, filename: str, content_type: str, segments: list[ParsedSegment]
+    ) -> dict:
+        digest = content_hash(segments)
+        existing = await run_in_threadpool(self.store.find_document_by_hash, digest)
+        if existing:
+            return {**existing, "duplicate": True}
+
+        chunks = split_segments(
+            segments,
             chunk_size=self.settings.chunk_size,
             chunk_overlap=self.settings.chunk_overlap,
         )
         if not chunks:
             raise ValueError("No readable text found in the uploaded document.")
-        embeddings = await self.provider.embed(chunks)
-        if len(embeddings) != len(chunks):
-            raise RuntimeError("The embedding provider returned an unexpected number of vectors.")
+        if len(chunks) > self.settings.max_document_chunks:
+            raise ValueError(
+                "The document produces more chunks than the configured limit "
+                f"({self.settings.max_document_chunks})."
+            )
+        embeddings = await self.provider.embed([chunk.text for chunk in chunks])
         document_id = str(uuid4())
+        ingested_at = datetime.now(UTC).isoformat()
         await run_in_threadpool(
-            self.store.upsert_chunks,
-            document_id,
-            filename,
-            content_type,
-            chunks,
-            embeddings,
+            lambda: self.store.upsert_chunks(
+                document_id,
+                filename,
+                content_type,
+                chunks,
+                embeddings,
+                content_hash=digest,
+                ingested_at=ingested_at,
+                embedding_model=self.provider.embedding_model,
+            )
         )
         return {
             "id": document_id,
             "filename": filename,
             "content_type": content_type,
             "chunks": len(chunks),
+            "content_hash": digest,
+            "ingested_at": ingested_at,
+            "embedding_model": self.provider.embedding_model,
+            "duplicate": False,
         }
 
-    async def ask(self, question: str, top_k: int | None = None) -> dict:
+    async def ingest(self, filename: str, content_type: str, text: str) -> dict:
+        """Backward-compatible plain-text ingestion."""
+        return await self.ingest_segments(filename, content_type, [ParsedSegment(text)])
+
+    async def ask(
+        self,
+        question: str,
+        top_k: int | None = None,
+        *,
+        document_ids: list[str] | None = None,
+        filenames: list[str] | None = None,
+        min_score: float | None = None,
+    ) -> dict:
+        started = time.perf_counter()
+        requested = top_k or self.settings.top_k
+        candidate_limit = min(
+            100, max(requested, requested * self.settings.retrieval_candidate_multiplier)
+        )
         query_embeddings = await self.provider.embed([question])
         if len(query_embeddings) != 1 or not query_embeddings[0]:
             raise RuntimeError("The embedding provider did not return a query vector.")
-        query_embedding = query_embeddings[0]
-        results = await run_in_threadpool(
-            self.store.search, query_embedding, top_k or self.settings.top_k
+        candidates = await run_in_threadpool(
+            lambda: self.store.search(
+                query_embeddings[0],
+                candidate_limit,
+                document_ids=document_ids,
+                filenames=filenames,
+            )
         )
-        passages = [
-            (str(payload.get("filename", "unknown")), str(payload.get("text", "")))
-            for payload, _ in results
-        ]
-        if not passages:
+        ranked = rank_passages(
+            question,
+            candidates,
+            top_k=requested,
+            max_per_document=self.settings.max_sources_per_document,
+        )
+        threshold = self.settings.retrieval_min_score if min_score is None else min_score
+        top_score = ranked[0].relevance_score if ranked else None
+
+        def response(answer, sources, grounded, citations, abstained):
             return {
-                "answer": (
-                    "No documents have been indexed yet. "
-                    "Upload a document before asking a question."
-                ),
-                "sources": [],
+                "answer": answer,
+                "sources": sources,
+                "grounded": grounded,
+                "citations": citations,
+                "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+                "retrieval": {
+                    "candidates": len(candidates),
+                    "returned": len(sources),
+                    "abstained": abstained,
+                    "top_score": round(top_score, 4) if top_score is not None else None,
+                },
             }
 
-        answer = await self.provider.answer(question, passages)
+        if not ranked:
+            return response(
+                "No documents have been indexed yet. Upload a document before asking a question.",
+                [],
+                True,
+                [],
+                True,
+            )
+        if top_score is not None and top_score < threshold:
+            return response(ABSTENTION, [], True, [], True)
+
+        passages = [
+            (str(item.payload.get("filename", "unknown")), str(item.payload.get("text", "")))
+            for item in ranked
+        ]
+        raw_answer = await self.provider.answer(question, passages)
+        answer, citations, grounded = validate_citations(raw_answer, len(ranked))
         sources = [
             {
-                "document_id": payload.get("document_id", ""),
-                "filename": payload.get("filename", "unknown"),
-                "chunk_index": payload.get("chunk_index", 0),
-                "text": payload.get("text", ""),
-                "score": score,
+                "document_id": item.payload.get("document_id", ""),
+                "filename": item.payload.get("filename", "unknown"),
+                "chunk_index": item.payload.get("chunk_index", 0),
+                "text": item.payload.get("text", ""),
+                "score": round(item.relevance_score, 4),
+                "dense_score": round(item.dense_score, 4),
+                "lexical_score": round(item.lexical_score, 4),
+                "section": item.payload.get("section"),
+                "page_number": item.payload.get("page_number"),
             }
-            for payload, score in results
+            for item in ranked
         ]
-        return {"answer": answer, "sources": sources}
+        abstained = not citations and grounded
+        return response(answer, sources, grounded, citations, abstained)
+
+
+# Kept for callers that imported the helper from the service in earlier versions.
+__all__ = ["RagService", "content_hash", "split_text"]

@@ -136,3 +136,7 @@ button { color: inherit; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
 }
+
+.notice-banner { margin: 0 26px 10px; border: 1px solid #d8e6d5; border-radius: 7px; padding: 9px 11px; background: #f4faf2; color: #42634c; font-size: 10px; }
+.answer-meta { margin: 9px 0 0; color: #8b958c; font-size: 9px; }
+.answer-meta.warning { color: #9a5146; }
