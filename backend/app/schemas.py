@@ -6,6 +6,10 @@ class DocumentSummary(BaseModel):
     filename: str
     content_type: str
     chunks: int
+    content_hash: str | None = None
+    ingested_at: str | None = None
+    embedding_model: str | None = None
+    duplicate: bool = False
 
 
 class SourceCitation(BaseModel):
@@ -14,11 +18,25 @@ class SourceCitation(BaseModel):
     chunk_index: int
     text: str
     score: float
+    dense_score: float | None = None
+    lexical_score: float | None = None
+    section: str | None = None
+    page_number: int | None = None
+
+
+class RetrievalDiagnostics(BaseModel):
+    candidates: int
+    returned: int
+    abstained: bool
+    top_score: float | None = None
 
 
 class AskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     top_k: int | None = Field(default=None, ge=1, le=20)
+    document_ids: list[str] | None = Field(default=None, max_length=100)
+    filenames: list[str] | None = Field(default=None, max_length=100)
+    min_score: float | None = Field(default=None, ge=0.0, le=1.0)
 
     @field_validator("question")
     @classmethod
@@ -32,3 +50,7 @@ class AskRequest(BaseModel):
 class AskResponse(BaseModel):
     answer: str
     sources: list[SourceCitation]
+    grounded: bool
+    citations: list[int] = Field(default_factory=list)
+    latency_ms: float
+    retrieval: RetrievalDiagnostics

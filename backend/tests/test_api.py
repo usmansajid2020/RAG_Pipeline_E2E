@@ -11,9 +11,18 @@ class FakeClient:
 
 
 class FakeProvider:
+    chat_model = "fake-chat"
+    embedding_model = "fake-embed"
+
     def __init__(self):
         self.client = FakeClient()
         self.last_passages = []
+
+    async def healthcheck(self):
+        return True
+
+    async def close(self):
+        pass
 
     async def embed(self, texts):
         vectors = []
@@ -39,11 +48,14 @@ class MemoryStore:
         self.points = []
         self.unavailable = False
 
+    def close(self):
+        pass
+
     def check_connection(self):
         if self.unavailable:
             raise httpx.ConnectError("unavailable")
 
-    def upsert_chunks(self, document_id, filename, content_type, chunks, embeddings):
+    def upsert_chunks(self, document_id, filename, content_type, chunks, embeddings, **metadata):
         self.points.extend(
             (
                 {
@@ -51,23 +63,36 @@ class MemoryStore:
                     "filename": filename,
                     "content_type": content_type,
                     "chunk_index": index,
-                    "text": text,
+                    "text": chunk.text,
+                    "section": chunk.section,
+                    "page_number": chunk.page_number,
+                    "content_hash": metadata.get("content_hash"),
+                    "ingested_at": metadata.get("ingested_at"),
+                    "embedding_model": metadata.get("embedding_model"),
                 },
                 embedding,
             )
-            for index, (text, embedding) in enumerate(zip(chunks, embeddings, strict=True))
+            for index, (chunk, embedding) in enumerate(zip(chunks, embeddings, strict=True))
         )
 
-    def search(self, embedding, limit):
+    def search(self, embedding, limit, document_ids=None, filenames=None):
         ranked = sorted(
             (
                 (payload, sum(a * b for a, b in zip(vector, embedding, strict=True)))
                 for payload, vector in self.points
+                if (not document_ids or payload["document_id"] in document_ids)
+                and (not filenames or payload["filename"] in filenames)
             ),
             key=lambda result: result[1],
             reverse=True,
         )
         return ranked[:limit]
+
+    def find_document_by_hash(self, content_hash):
+        for document in self.list_documents():
+            if document.get("content_hash") == content_hash:
+                return document
+        return None
 
     def list_documents(self):
         documents = {}
@@ -115,11 +140,11 @@ def test_upload_ask_and_delete_document():
     client, provider = build_client()
 
     with client:
-        assert client.get("/api/health/live").json() == {"status": "ok"}
-        assert client.get("/api/health/ready").json() == {
-            "status": "ready",
-            "vector_store": "connected",
-        }
+        assert client.get("/api/health/live").json()["status"] == "ok"
+        ready = client.get("/api/health/ready")
+        assert ready.json()["status"] == "ready"
+        assert ready.json()["components"]["vector_store"] == "connected"
+        assert ready.headers["x-request-id"]
         client.app.state.rag.store.unavailable = True
         assert client.get("/api/health/ready").status_code == 503
         client.app.state.rag.store.unavailable = False

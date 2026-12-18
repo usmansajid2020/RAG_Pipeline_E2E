@@ -4,54 +4,114 @@
 
 ```mermaid
 flowchart LR
-    User[User / browser] -->|HTTP| UI[React + Vite]
-    UI -->|/api proxy| API[FastAPI]
+    User[User / browser] --> UI[React UI served by nginx]
+    UI -->|/api, /docs| API[FastAPI]
     API --> Parse[Document parsers]
-    API --> Chunk[Chunking]
-    API --> Embed[OpenAI-compatible embeddings]
-    API -->|vectors + metadata| Qdrant[(Qdrant)]
-    API -->|query embedding| Qdrant
-    Qdrant -->|ranked passages| API
-    API -->|prompt with passages| Model[Ollama or hosted model]
-    Model -->|grounded answer| API
-    API --> UI
+    Parse --> Chunk[Structure-aware chunking]
+    Chunk --> Embed[Embedding provider]
+    Embed --> Store[(Qdrant or in-memory store)]
+    API -->|query embedding + filters| Store
+    Store -->|dense candidates| Rank[BM25 + reciprocal-rank fusion]
+    Rank --> Gate{Relevance gate}
+    Gate -->|below threshold| Abstain[Abstention response]
+    Gate -->|passages| Model[Chat provider]
+    Model --> Validate[Citation validation]
+    Validate --> UI
+    API --> Metrics[Logs, request IDs, metrics]
 ```
 
-The Compose stack contains the API, frontend, Qdrant, and Ollama. Ollama is the default local model endpoint; setting `LLM_PROVIDER`, `LLM_BASE_URL`, `LLM_API_KEY`, and model names switches the application to a compatible hosted endpoint. Both chat and embedding requests use the same configured endpoint/provider.
+Three provider/store combinations share one service layer:
+
+| Profile | Embeddings/chat | Store | Persistence |
+| --- | --- | --- | --- |
+| Demo | Hashing embeddings, extractive answers | In-memory | None; resets on restart |
+| Local | Ollama | Qdrant | Named Docker volumes |
+| Hosted | OpenAI-compatible endpoint | Qdrant | Named Docker volumes |
+
+The demo profile exists so the full ingestion → retrieval → citation path can
+be exercised in CI, evaluation, and first runs without model downloads. Its
+answers are copied sentences, not generated text, and its embeddings are
+lexical hashes; neither should be used to judge model quality.
 
 ## Ingestion flow
 
-1. The API validates the supported file extension and upload size.
-2. PDF, DOCX, Markdown, or text content is extracted and normalized.
-3. Text is divided into bounded, overlapping chunks. Each Qdrant point stores a document ID, filename, content type, chunk index, and source text with its embedding.
-4. The vector collection is created on first ingestion using the embedding dimension returned by the provider. A later dimension mismatch is reported with guidance instead of silently indexing incompatible vectors.
+1. The API bounds upload size while reading, checks the extension and file
+   signature, and parses in a worker thread so CPU-bound extraction does not
+   block the event loop.
+2. Parsers return provenance-preserving segments: PDF page numbers, DOCX and
+   Markdown section headings, and DOCX tables. Extracted-text, page-count,
+   and DOCX expanded-size limits bound parser work.
+3. A SHA-256 hash of normalised content detects duplicate documents before
+   embedding, so re-uploads cost no model calls and create no duplicate
+   chunks.
+4. Structure-aware chunking prefers paragraph and sentence boundaries, keeps
+   bounded overlap, and records character offsets.
+5. Embeddings are requested in bounded batches, re-ordered by provider index,
+   and validated for count, dimension, finiteness, and non-zero vectors.
+6. Qdrant points store text plus document metadata; payload indexes support
+   document, filename, and content-hash filters. Collection dimension
+   mismatches fail explicitly.
 
 ## Question-answering flow
 
-1. The query is embedded and compared with indexed chunks using cosine similarity.
-2. The top-k passages are supplied as explicitly numbered context to the configured chat model. The prompt requires source-number citations and an abstention when the context is insufficient.
-3. The response includes the answer and source records (document, chunk, text, and retrieval score), allowing the UI and API consumer to inspect grounding evidence.
+1. The question is embedded and dense candidates are fetched (default: four
+   times the requested `top_k`), optionally filtered by document ID or
+   filename.
+2. Candidates are re-ranked by fusing dense rank with BM25 lexical rank
+   (reciprocal-rank fusion). Near-duplicate chunks from the same document are
+   removed, and a per-document cap keeps context diverse before backfilling.
+3. A relevance score (clipped cosine weighted with lexical match) gates
+   generation. Below `RETRIEVAL_MIN_SCORE`, the API abstains and returns no
+   sources rather than prompting the model with weak evidence.
+4. The chat prompt numbers passages, requires citations, treats document text
+   as untrusted reference material, and instructs abstention when context is
+   insufficient.
+5. Returned citations are validated against the sources actually supplied;
+   invented citation numbers are stripped and the response reports
+   `grounded`, valid citations, latency, and retrieval diagnostics.
+
+Retrieval and relevance scores are ranking signals, not calibrated
+confidence probabilities.
 
 ## Interfaces
 
 | Interface | Purpose |
 | --- | --- |
-| `POST /api/documents` | Ingest one supported file |
-| `GET /api/documents` | List indexed documents and chunk counts |
+| `POST /api/documents` | Ingest one supported file; reports duplicates |
+| `GET /api/documents` | List documents with chunk counts and metadata |
 | `DELETE /api/documents/{id}` | Remove a document and its chunks |
-| `POST /api/ask` | Ask a question; returns answer and retrieved sources |
+| `POST /api/ask` | Ask a question, optionally filtered and thresholded |
 | `GET /api/health/live` | Process liveness |
-| `GET /api/health/ready` | Check Qdrant connectivity |
+| `GET /api/health/ready` | Vector-store and provider component readiness |
+| `GET /api/metrics` | Prometheus-style process metrics |
 | `/docs` | Interactive OpenAPI documentation |
 
 ## Decisions and trade-offs
 
-- **Local-first:** Compose and Ollama avoid paid-provider requirements and make the demo reproducible, at the cost of model download, disk, memory, and CPU/GPU requirements.
-- **Qdrant:** A dedicated vector database demonstrates a realistic storage boundary and persistent local indexing.
-- **Provider compatibility:** One OpenAI-compatible interface supports Ollama and compatible hosted APIs. Provider/model identifiers and embedding dimensions still vary.
-- **Synchronous document indexing:** Upload waits for embedding and vector upsert, which keeps the initial implementation easy to run and reason about. Large-volume ingestion should move to a durable background queue.
-- **Grounding visibility:** Retrieval scores and source passages are returned for inspection; retrieval scores are not calibrated confidence estimates.
+- **Local-first with a demo profile:** reproducible without paid services;
+  the cost is model download/disk for the full stack, or extractive quality
+  in demo mode.
+- **Qdrant behind a store protocol:** a realistic persistent vector boundary,
+  with an in-memory implementation for tests and demo use.
+- **Hybrid ranking in the service layer:** BM25 over dense candidates improves
+  exact-term behaviour without requiring sparse-vector infrastructure. The
+  limitation is that a passage absent from dense candidates cannot be rescued
+  by lexical matching; a larger candidate multiplier or native sparse/hybrid
+  search is the next step at scale.
+- **Synchronous indexing:** simple and predictable for a workspace; large
+  corpora should move ingestion to a durable queue with per-document status.
+- **Citation validation, not faithfulness proof:** checking that cited
+  sources exist does not prove every claim is supported. Evaluation and human
+  review remain necessary.
+- **No auth by design scope:** suitable for localhost/self-hosted evaluation,
+  not public multi-tenant deployment.
 
 ## Operational and security boundaries
 
-Compose binds published ports to localhost, persists Qdrant and Ollama data, and exposes liveness/readiness endpoints. The API has no authentication, authorization, tenant isolation, or encryption layer. It is suitable for local demonstration, not direct public exposure. Model endpoints receive query text and retrieved document passages. Production deployment requires security, privacy, retention, scaling, and observability requirements to be designed for the target environment.
+Compose binds published ports to localhost, containers run with healthchecks,
+the API image runs as a non-root user, and the frontend is a production nginx
+build with basic security headers. Request IDs and structured logs support
+debugging; metrics are per-process and reset on restart. Model endpoints
+receive query text and retrieved passages. Production deployment requires
+identity, tenant isolation, TLS, encryption, retention, abuse protection,
+backups, and monitoring designed for the target environment.

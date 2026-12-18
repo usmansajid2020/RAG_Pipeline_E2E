@@ -1,0 +1,22 @@
+# Zero-download demo: deterministic extractive answers + in-memory vectors.
+# Data resets when the API container restarts. Use docker-compose.yml for
+# the persistent Qdrant + Ollama stack.
+services:
+  api:
+    build:
+      context: ./backend
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      LLM_PROVIDER: demo
+      VECTOR_STORE: memory
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+    ports:
+      - "127.0.0.1:5173:5173"
+    depends_on:
+      - api
+    restart: unless-stopped

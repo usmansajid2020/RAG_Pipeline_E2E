@@ -1,3 +1,12 @@
 {"question":"How long are personnel records kept after employment ends?","expected_filenames":["employee-handbook.txt"],"expected_answer_phrases":["seven years"]}
 {"question":"How many days of annual leave are included in the standard allowance?","expected_filenames":["employee-handbook.txt"],"expected_answer_phrases":["twenty days","20 days"]}
+{"question":"Within how many business days are personnel record requests normally answered?","expected_filenames":["employee-handbook.txt"],"expected_answer_phrases":["ten business days","10 business days"]}
 {"question":"What should staff do if they suspect a security incident?","expected_filenames":["security-baseline.md"],"expected_answer_phrases":["report","security operations"]}
+{"question":"How often should system access be reviewed?","expected_filenames":["security-baseline.md"],"expected_answer_phrases":["every quarter","quarter"]}
+{"question":"What authentication is required for company systems?","expected_filenames":["security-baseline.md"],"expected_answer_phrases":["multi-factor authentication"]}
+{"question":"What does a ready response mean for the search service?","expected_filenames":["operations-runbook.md"],"expected_answer_phrases":["vector store","model provider"]}
+{"question":"Which command deletes Docker volumes?","expected_filenames":["operations-runbook.md"],"expected_answer_phrases":["docker compose down -v"]}
+{"question":"When should the on-call engineer be paged for readiness failures?","expected_filenames":["operations-runbook.md"],"expected_answer_phrases":["ten minutes","10 minutes"]}
+{"question":"Which document formats are supported?","expected_filenames":["product-faq.md"],"expected_answer_phrases":["PDF","DOCX"]}
+{"question":"What happens when the same document is uploaded twice?","expected_filenames":["product-faq.md"],"expected_answer_phrases":["already indexed","not create a second copy","does not create"]}
+{"question":"What is the capital city of Neptune's largest moon?","expected_filenames":[],"expected_answer_phrases":["not provide enough","not enough information"],"expect_abstention":true}

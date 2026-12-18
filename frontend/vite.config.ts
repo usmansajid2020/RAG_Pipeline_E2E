@@ -11,6 +11,8 @@ export default defineConfig(({ mode }) => {
       host: "0.0.0.0",
       proxy: {
         "/api": proxyTarget,
+        "/docs": proxyTarget,
+        "/openapi.json": proxyTarget,
       },
     },
   };

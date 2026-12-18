@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "e2e-rag-pipeline"
-version = "1.0.0"
-description = "A portfolio-ready, end-to-end retrieval-augmented generation application."
+version = "1.1.0"
+description = "Self-hostable retrieval-augmented generation workspace with hybrid retrieval and cited answers."
 requires-python = ">=3.11"
 dependencies = [
   "fastapi>=0.115,<1.0",
@@ -22,6 +22,7 @@ dependencies = [
 dev = [
   "pytest>=8.3,<9.0",
   "pytest-asyncio>=0.24,<1.0",
+  "pytest-cov>=6.0,<8.0",
   "ruff>=0.7,<1.0",
 ]
 
@@ -34,4 +35,12 @@ line-length = 100
 target-version = "py311"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP"]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.coverage.run]
+source = ["app"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
