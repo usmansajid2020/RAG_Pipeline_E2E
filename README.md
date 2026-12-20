@@ -119,6 +119,7 @@ trade-offs, [docs/evaluation.md](docs/evaluation.md) for evaluation, and
 | `GET /api/documents` | List indexed documents |
 | `DELETE /api/documents/{id}` | Delete a document and its chunks |
 | `POST /api/ask` | Ask a question; optional `top_k`, `document_ids`, `filenames`, `min_score` |
+| `POST /api/search` | Ranked passages and retrieval diagnostics only, no chat-model call; same optional filters as `/api/ask` |
 | `GET /api/health/live` | Process liveness |
 | `GET /api/health/ready` | Vector-store and model-provider readiness |
 | `GET /api/metrics` | Prometheus-style process metrics |
@@ -129,6 +130,18 @@ curl -F "file=@samples/security-baseline.md" http://localhost:8000/api/documents
 curl -X POST http://localhost:8000/api/ask \
   -H "Content-Type: application/json" \
   -d '{"question":"What should staff do if they suspect a security incident?"}'
+```
+
+To inspect retrieval without generating an answer — for example while
+tuning `RETRIEVAL_MIN_SCORE`, chunking, or filters — use `/api/search`.
+It returns the same ranked sources and diagnostics as `/api/ask`, and
+passages below the relevance threshold are included with
+`meets_threshold: false` instead of triggering abstention:
+
+```sh
+curl -X POST http://localhost:8000/api/search \
+  -H "Content-Type: application/json" \
+  -d '{"query":"security incident reporting","top_k":3}'
 ```
 
 ## Evaluation

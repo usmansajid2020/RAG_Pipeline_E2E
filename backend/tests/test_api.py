@@ -17,6 +17,7 @@ class FakeProvider:
     def __init__(self):
         self.client = FakeClient()
         self.last_passages = []
+        self.answer_calls = 0
 
     async def healthcheck(self):
         return True
@@ -38,6 +39,7 @@ class FakeProvider:
         return vectors
 
     async def answer(self, question, passages):
+        self.answer_calls += 1
         self.last_passages = passages
         return "The policy retains employee records for seven years [1]."
 
@@ -193,5 +195,94 @@ def test_ask_rejects_blank_question():
 
     with client:
         response = client.post("/api/ask", json={"question": "   "})
+
+    assert response.status_code == 422
+
+
+def test_search_returns_ranked_passages_without_chat_call():
+    client, provider = build_client()
+
+    with client:
+        client.post(
+            "/api/documents",
+            files={
+                "file": (
+                    "policy.txt",
+                    "The employee record retention period is seven years.",
+                    "text/plain",
+                )
+            },
+        )
+        client.post(
+            "/api/documents",
+            files={
+                "file": (
+                    "security.txt",
+                    "Security incidents must be reported to the security team.",
+                    "text/plain",
+                )
+            },
+        )
+
+        response = client.post(
+            "/api/search", json={"query": "employee record retention", "top_k": 1}
+        )
+        assert response.status_code == 200
+        result = response.json()
+        assert result["query"] == "employee record retention"
+        assert len(result["sources"]) == 1
+        assert result["sources"][0]["filename"] == "policy.txt"
+        assert result["sources"][0]["score"] > 0
+        assert result["meets_threshold"] is True
+        assert result["retrieval"]["returned"] == 1
+        assert result["retrieval"]["abstained"] is False
+        assert provider.answer_calls == 0
+
+        filtered = client.post(
+            "/api/search",
+            json={"query": "security", "filenames": ["policy.txt"]},
+        )
+        assert filtered.status_code == 200
+        assert all(source["filename"] == "policy.txt" for source in filtered.json()["sources"])
+
+
+def test_search_reports_below_threshold_and_empty_index():
+    client, provider = build_client()
+
+    with client:
+        empty = client.post("/api/search", json={"query": "anything"})
+        assert empty.status_code == 200
+        assert empty.json()["sources"] == []
+        assert empty.json()["meets_threshold"] is False
+        assert empty.json()["retrieval"]["top_score"] is None
+
+        client.post(
+            "/api/documents",
+            files={
+                "file": (
+                    "policy.txt",
+                    "The employee record retention period is seven years.",
+                    "text/plain",
+                )
+            },
+        )
+        strict = client.post(
+            "/api/search",
+            json={"query": "security incident reporting"},
+        )
+        assert strict.status_code == 200
+        # Near misses stay visible for retrieval tuning, flagged as below
+        # the threshold instead of being hidden like /api/ask abstention.
+        assert strict.json()["sources"]
+        assert strict.json()["meets_threshold"] is False
+        assert strict.json()["retrieval"]["abstained"] is True
+        assert provider.answer_calls == 0
+
+
+def test_search_rejects_blank_query():
+    client, _ = build_client()
+
+    with client:
+        response = client.post("/api/search", json={"query": "   "})
 
     assert response.status_code == 422

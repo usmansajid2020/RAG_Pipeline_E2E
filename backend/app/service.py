@@ -81,21 +81,20 @@ class RagService:
         """Backward-compatible plain-text ingestion."""
         return await self.ingest_segments(filename, content_type, [ParsedSegment(text)])
 
-    async def ask(
+    async def _retrieve(
         self,
-        question: str,
-        top_k: int | None = None,
+        query: str,
+        top_k: int | None,
         *,
         document_ids: list[str] | None = None,
         filenames: list[str] | None = None,
-        min_score: float | None = None,
-    ) -> dict:
-        started = time.perf_counter()
+    ):
+        """Embed the query, fetch candidates, and return (candidates, ranked)."""
         requested = top_k or self.settings.top_k
         candidate_limit = min(
             100, max(requested, requested * self.settings.retrieval_candidate_multiplier)
         )
-        query_embeddings = await self.provider.embed([question])
+        query_embeddings = await self.provider.embed([query])
         if len(query_embeddings) != 1 or not query_embeddings[0]:
             raise RuntimeError("The embedding provider did not return a query vector.")
         candidates = await run_in_threadpool(
@@ -107,10 +106,78 @@ class RagService:
             )
         )
         ranked = rank_passages(
-            question,
+            query,
             candidates,
             top_k=requested,
             max_per_document=self.settings.max_sources_per_document,
+        )
+        return candidates, ranked
+
+    @staticmethod
+    def _source_dicts(ranked) -> list[dict]:
+        return [
+            {
+                "document_id": item.payload.get("document_id", ""),
+                "filename": item.payload.get("filename", "unknown"),
+                "chunk_index": item.payload.get("chunk_index", 0),
+                "text": item.payload.get("text", ""),
+                "score": round(item.relevance_score, 4),
+                "dense_score": round(item.dense_score, 4),
+                "lexical_score": round(item.lexical_score, 4),
+                "section": item.payload.get("section"),
+                "page_number": item.payload.get("page_number"),
+            }
+            for item in ranked
+        ]
+
+    async def search(
+        self,
+        query: str,
+        top_k: int | None = None,
+        *,
+        document_ids: list[str] | None = None,
+        filenames: list[str] | None = None,
+        min_score: float | None = None,
+    ) -> dict:
+        """Retrieval only: ranked passages and diagnostics, no chat-model call.
+
+        Unlike ``ask``, passages below the relevance threshold are still
+        returned (with ``meets_threshold`` set to False) so callers can
+        inspect near misses while tuning retrieval.
+        """
+        started = time.perf_counter()
+        candidates, ranked = await self._retrieve(
+            query, top_k, document_ids=document_ids, filenames=filenames
+        )
+        threshold = self.settings.retrieval_min_score if min_score is None else min_score
+        top_score = ranked[0].relevance_score if ranked else None
+        meets_threshold = top_score is not None and top_score >= threshold
+        sources = self._source_dicts(ranked)
+        return {
+            "query": query,
+            "sources": sources,
+            "meets_threshold": meets_threshold,
+            "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+            "retrieval": {
+                "candidates": len(candidates),
+                "returned": len(sources),
+                "abstained": not meets_threshold,
+                "top_score": round(top_score, 4) if top_score is not None else None,
+            },
+        }
+
+    async def ask(
+        self,
+        question: str,
+        top_k: int | None = None,
+        *,
+        document_ids: list[str] | None = None,
+        filenames: list[str] | None = None,
+        min_score: float | None = None,
+    ) -> dict:
+        started = time.perf_counter()
+        candidates, ranked = await self._retrieve(
+            question, top_k, document_ids=document_ids, filenames=filenames
         )
         threshold = self.settings.retrieval_min_score if min_score is None else min_score
         top_score = ranked[0].relevance_score if ranked else None
@@ -147,20 +214,7 @@ class RagService:
         ]
         raw_answer = await self.provider.answer(question, passages)
         answer, citations, grounded = validate_citations(raw_answer, len(ranked))
-        sources = [
-            {
-                "document_id": item.payload.get("document_id", ""),
-                "filename": item.payload.get("filename", "unknown"),
-                "chunk_index": item.payload.get("chunk_index", 0),
-                "text": item.payload.get("text", ""),
-                "score": round(item.relevance_score, 4),
-                "dense_score": round(item.dense_score, 4),
-                "lexical_score": round(item.lexical_score, 4),
-                "section": item.payload.get("section"),
-                "page_number": item.payload.get("page_number"),
-            }
-            for item in ranked
-        ]
+        sources = self._source_dicts(ranked)
         abstained = not citations and grounded
         return response(answer, sources, grounded, citations, abstained)
 
