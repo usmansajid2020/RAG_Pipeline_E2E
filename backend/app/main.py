@@ -16,7 +16,7 @@ from app.config import Settings, get_settings
 from app.observability import Metrics, RequestContextMiddleware, configure_logging
 from app.parsing import parse_bytes, read_upload
 from app.providers import Provider, create_provider
-from app.schemas import AskRequest, AskResponse, DocumentSummary
+from app.schemas import AskRequest, AskResponse, DocumentSummary, SearchRequest, SearchResponse
 from app.service import RagService
 from app.vector_store import InMemoryVectorStore, QdrantStore, VectorStore
 
@@ -158,6 +158,20 @@ def create_app(
             raise _upstream_error() from error
         if not deleted:
             raise HTTPException(status_code=404, detail="Document not found.")
+
+    @application.post("/api/search", response_model=SearchResponse, tags=["Question answering"])
+    async def search_passages(request: Request, search: SearchRequest):
+        """Ranked passages and retrieval diagnostics without a chat-model call."""
+        try:
+            return await request.app.state.rag.search(
+                search.query,
+                search.top_k,
+                document_ids=search.document_ids,
+                filenames=search.filenames,
+                min_score=search.min_score,
+            )
+        except UPSTREAM_ERRORS as error:
+            raise _upstream_error() from error
 
     @application.post("/api/ask", response_model=AskResponse, tags=["Question answering"])
     async def ask_question(request: Request, question: AskRequest):

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.0
+
+- Retrieval-only `POST /api/search` endpoint: ranked passages with dense,
+  lexical, and relevance scores plus retrieval diagnostics, without a
+  chat-model call. Passages below the relevance threshold are returned with
+  `meets_threshold: false` so near misses stay visible while tuning
+  retrieval; `/api/ask` abstention behaviour is unchanged.
+
 ## 1.1.0
 
 - Zero-download demo profile with deterministic embeddings, extractive

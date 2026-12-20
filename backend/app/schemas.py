@@ -54,3 +54,27 @@ class AskResponse(BaseModel):
     citations: list[int] = Field(default_factory=list)
     latency_ms: float
     retrieval: RetrievalDiagnostics
+
+
+class SearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=4000)
+    top_k: int | None = Field(default=None, ge=1, le=20)
+    document_ids: list[str] | None = Field(default=None, max_length=100)
+    filenames: list[str] | None = Field(default=None, max_length=100)
+    min_score: float | None = Field(default=None, ge=0.0, le=1.0)
+
+    @field_validator("query")
+    @classmethod
+    def query_must_not_be_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Query must not be blank.")
+        return value
+
+
+class SearchResponse(BaseModel):
+    query: str
+    sources: list[SourceCitation]
+    meets_threshold: bool
+    latency_ms: float
+    retrieval: RetrievalDiagnostics
