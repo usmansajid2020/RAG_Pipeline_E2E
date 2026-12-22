@@ -68,6 +68,8 @@ class MemoryStore:
                     "text": chunk.text,
                     "section": chunk.section,
                     "page_number": chunk.page_number,
+                    "char_start": chunk.char_start,
+                    "char_end": chunk.char_end,
                     "content_hash": metadata.get("content_hash"),
                     "ingested_at": metadata.get("ingested_at"),
                     "embedding_model": metadata.get("embedding_model"),
@@ -110,6 +112,32 @@ class MemoryStore:
             )
             summary["chunks"] += 1
         return list(documents.values())
+
+    def get_document_chunks(self, document_id, *, limit=50, offset=0):
+        payloads = sorted(
+            (payload for payload, _ in self.points if payload["document_id"] == document_id),
+            key=lambda payload: payload["chunk_index"],
+        )
+        if not payloads:
+            return None
+        return {
+            "document_id": document_id,
+            "filename": payloads[0]["filename"],
+            "total": len(payloads),
+            "limit": limit,
+            "offset": offset,
+            "chunks": [
+                {
+                    "chunk_index": payload["chunk_index"],
+                    "text": payload["text"],
+                    "section": payload["section"],
+                    "page_number": payload["page_number"],
+                    "char_start": payload["char_start"],
+                    "char_end": payload["char_end"],
+                }
+                for payload in payloads[offset : offset + limit]
+            ],
+        }
 
     def delete_document(self, document_id):
         original_count = len(self.points)
@@ -286,3 +314,57 @@ def test_search_rejects_blank_query():
         response = client.post("/api/search", json={"query": "   "})
 
     assert response.status_code == 422
+
+
+def test_document_chunks_paginate_in_order_with_provenance():
+    client, _ = build_client()
+    paragraphs = "\n\n".join(
+        f"Paragraph {index} explains retention rule number {index} in some detail."
+        for index in range(12)
+    )
+    with client:
+        uploaded = client.post(
+            "/api/documents",
+            files={"file": ("handbook.md", f"# Retention\n\n{paragraphs}", "text/markdown")},
+        )
+        assert uploaded.status_code == 200
+        document = uploaded.json()
+        assert document["chunks"] > 2
+
+        first = client.get(f"/api/documents/{document['id']}/chunks", params={"limit": 2})
+        assert first.status_code == 200
+        page = first.json()
+        assert page["document_id"] == document["id"]
+        assert page["filename"] == "handbook.md"
+        assert page["total"] == document["chunks"]
+        assert page["limit"] == 2
+        assert page["offset"] == 0
+        assert [chunk["chunk_index"] for chunk in page["chunks"]] == [0, 1]
+        assert page["chunks"][0]["char_start"] == 0
+        assert page["chunks"][0]["char_end"] > page["chunks"][0]["char_start"]
+        assert page["chunks"][0]["text"]
+
+        rest = client.get(
+            f"/api/documents/{document['id']}/chunks",
+            params={"limit": 200, "offset": 2},
+        ).json()
+        assert [chunk["chunk_index"] for chunk in rest["chunks"]] == list(
+            range(2, document["chunks"])
+        )
+
+        beyond = client.get(
+            f"/api/documents/{document['id']}/chunks", params={"offset": 10_000}
+        ).json()
+        assert beyond["chunks"] == []
+        assert beyond["total"] == document["chunks"]
+
+
+def test_document_chunks_unknown_document_and_bad_pagination():
+    client, _ = build_client()
+    with client:
+        missing = client.get("/api/documents/no-such-id/chunks")
+        assert missing.status_code == 404
+        assert missing.json()["detail"] == "Document not found."
+        for params in ({"limit": 0}, {"limit": 201}, {"offset": -1}):
+            response = client.get("/api/documents/any-id/chunks", params=params)
+            assert response.status_code == 422

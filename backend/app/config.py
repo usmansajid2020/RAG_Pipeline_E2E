@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "Fieldnotes — End-to-End RAG Pipeline"
-    app_version: str = "1.2.0"
+    app_version: str = "1.3.0"
     environment: str = "development"
     log_level: str = "INFO"
     log_json: bool = True

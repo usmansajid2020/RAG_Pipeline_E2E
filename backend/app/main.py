@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Annotated
 
 import httpx
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from openai import APIError
@@ -16,7 +16,14 @@ from app.config import Settings, get_settings
 from app.observability import Metrics, RequestContextMiddleware, configure_logging
 from app.parsing import parse_bytes, read_upload
 from app.providers import Provider, create_provider
-from app.schemas import AskRequest, AskResponse, DocumentSummary, SearchRequest, SearchResponse
+from app.schemas import (
+    AskRequest,
+    AskResponse,
+    DocumentChunksResponse,
+    DocumentSummary,
+    SearchRequest,
+    SearchResponse,
+)
 from app.service import RagService
 from app.vector_store import InMemoryVectorStore, QdrantStore, VectorStore
 
@@ -147,6 +154,34 @@ def create_app(
         else:
             request.app.state.metrics.documents_ingested += 1
         return document
+
+    @application.get(
+        "/api/documents/{document_id}/chunks",
+        response_model=DocumentChunksResponse,
+        tags=["Documents"],
+    )
+    async def document_chunks(
+        request: Request,
+        document_id: str,
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ):
+        """Indexed chunks for one document, in order, with provenance.
+
+        Use this to inspect how a document was parsed and chunked (section,
+        PDF page, character offsets) without guessing from search results.
+        """
+        try:
+            page = await run_in_threadpool(
+                lambda: request.app.state.rag.store.get_document_chunks(
+                    document_id, limit=limit, offset=offset
+                )
+            )
+        except UPSTREAM_ERRORS as error:
+            raise _upstream_error() from error
+        if page is None:
+            raise HTTPException(status_code=404, detail="Document not found.")
+        return page
 
     @application.delete("/api/documents/{document_id}", status_code=204, tags=["Documents"])
     async def delete_document(request: Request, document_id: str):

@@ -117,6 +117,7 @@ trade-offs, [docs/evaluation.md](docs/evaluation.md) for evaluation, and
 | --- | --- |
 | `POST /api/documents` | Ingest one PDF/DOCX/Markdown/text file |
 | `GET /api/documents` | List indexed documents |
+| `GET /api/documents/{id}/chunks` | Indexed chunks in order with section/page/offset provenance; `limit` (1–200, default 50) and `offset` pagination |
 | `DELETE /api/documents/{id}` | Delete a document and its chunks |
 | `POST /api/ask` | Ask a question; optional `top_k`, `document_ids`, `filenames`, `min_score` |
 | `POST /api/search` | Ranked passages and retrieval diagnostics only, no chat-model call; same optional filters as `/api/ask` |
@@ -137,6 +138,15 @@ tuning `RETRIEVAL_MIN_SCORE`, chunking, or filters — use `/api/search`.
 It returns the same ranked sources and diagnostics as `/api/ask`, and
 passages below the relevance threshold are included with
 `meets_threshold: false` instead of triggering abstention:
+
+To inspect how a document was parsed and chunked — for example when a
+passage is missing from search results, or a section heading or PDF page
+looks wrong — list its indexed chunks in order (`total` is the full chunk
+count; page through with `limit`/`offset`):
+
+```sh
+curl "http://localhost:8000/api/documents/<document-id>/chunks?limit=20&offset=0"
+```
 
 ```sh
 curl -X POST http://localhost:8000/api/search \
