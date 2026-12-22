@@ -1,7 +1,7 @@
 import httpx
 
 from app.chunking import TextChunk
-from app.vector_store import QdrantStore
+from app.vector_store import InMemoryVectorStore, QdrantStore
 
 
 def test_qdrant_rest_store_ingests_searches_lists_and_deletes():
@@ -119,6 +119,51 @@ def test_qdrant_rest_store_ingests_searches_lists_and_deletes():
         }
     ]
     assert store.find_document_by_hash("abc123")["id"] == "doc-1"
+    assert store.get_document_chunks("doc-1") == {
+        "document_id": "doc-1",
+        "filename": "guide.txt",
+        "total": 1,
+        "limit": 50,
+        "offset": 0,
+        "chunks": [
+            {
+                "chunk_index": 0,
+                "text": "retention policy",
+                "section": None,
+                "page_number": None,
+                "char_start": 0,
+                "char_end": 0,
+            }
+        ],
+    }
+    assert store.get_document_chunks("missing") is None
     assert store.delete_document("doc-1")
     assert not store.delete_document("doc-1")
     store.close()
+
+
+def test_in_memory_document_chunks_are_ordered_paginated_and_scoped():
+    store = InMemoryVectorStore()
+    store.upsert_chunks(
+        "doc-1",
+        "guide.txt",
+        "text/plain",
+        [
+            TextChunk("first", section="Intro", char_start=0, char_end=5),
+            TextChunk("second", section="Intro", char_start=6, char_end=12),
+            TextChunk("third", section="Body", page_number=2, char_start=13, char_end=18),
+        ],
+        [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+    )
+    store.upsert_chunks("doc-2", "other.txt", "text/plain", [TextChunk("unrelated")], [[0.5, 0.5]])
+
+    page = store.get_document_chunks("doc-1", limit=2, offset=1)
+    assert page["total"] == 3
+    assert page["filename"] == "guide.txt"
+    assert [(chunk["chunk_index"], chunk["text"]) for chunk in page["chunks"]] == [
+        (1, "second"),
+        (2, "third"),
+    ]
+    assert page["chunks"][1]["page_number"] == 2
+    assert store.get_document_chunks("doc-1", offset=99)["chunks"] == []
+    assert store.get_document_chunks("missing") is None

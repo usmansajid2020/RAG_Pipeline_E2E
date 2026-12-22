@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0
+
+- `GET /api/documents/{id}/chunks`: a document's indexed chunks in order
+  with section, PDF page, and character-offset provenance, paginated with
+  `limit` (1-200, default 50) and `offset`; `total` reports the full chunk
+  count and unknown document IDs return 404. Lets you debug parsing and
+  chunking directly instead of inferring it from search results.
+
 ## 1.2.0
 
 - Retrieval-only `POST /api/search` endpoint: ranked passages with dense,

@@ -25,6 +25,31 @@ def _summary_from_payload(payload: Payload, chunks: int) -> dict:
     }
 
 
+def _chunk_page(payloads: list[Payload], limit: int, offset: int) -> dict | None:
+    """One ordered page of a document's chunks, or None if it has none."""
+    if not payloads:
+        return None
+    ordered = sorted(payloads, key=lambda payload: payload.get("chunk_index", 0))
+    return {
+        "document_id": ordered[0].get("document_id", ""),
+        "filename": ordered[0].get("filename", "unknown"),
+        "total": len(ordered),
+        "limit": limit,
+        "offset": offset,
+        "chunks": [
+            {
+                "chunk_index": payload.get("chunk_index", 0),
+                "text": payload.get("text", ""),
+                "section": payload.get("section"),
+                "page_number": payload.get("page_number"),
+                "char_start": payload.get("char_start"),
+                "char_end": payload.get("char_end"),
+            }
+            for payload in ordered[offset : offset + limit]
+        ],
+    }
+
+
 class VectorStore(Protocol):
     def check_connection(self) -> None: ...
 
@@ -53,6 +78,10 @@ class VectorStore(Protocol):
     def list_documents(self) -> list[dict]: ...
 
     def find_document_by_hash(self, content_hash: str) -> dict | None: ...
+
+    def get_document_chunks(
+        self, document_id: str, *, limit: int = 50, offset: int = 0
+    ) -> dict | None: ...
 
     def delete_document(self, document_id: str) -> bool: ...
 
@@ -155,6 +184,12 @@ class InMemoryVectorStore:
             if document.get("content_hash") == content_hash:
                 return document
         return None
+
+    def get_document_chunks(self, document_id: str, *, limit: int = 50, offset: int = 0):
+        payloads = [
+            payload for payload, _ in self.points if payload.get("document_id") == document_id
+        ]
+        return _chunk_page(payloads, limit, offset)
 
     def delete_document(self, document_id: str) -> bool:
         before = len(self.points)
@@ -323,6 +358,20 @@ class QdrantStore:
             for _ in self._scroll(query_filter=self._filter(document_ids=[document_id]), limit=256)
         )
         return _summary_from_payload(payload, chunks)
+
+    def get_document_chunks(self, document_id: str, *, limit: int = 50, offset: int = 0):
+        response = self._collection_response()
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        payloads = [
+            point.get("payload") or {}
+            for point in self._scroll(
+                query_filter=self._filter(document_ids=[document_id]),
+                include_text=True,
+            )
+        ]
+        return _chunk_page(payloads, limit, offset)
 
     def delete_document(self, document_id: str) -> bool:
         response = self._collection_response()

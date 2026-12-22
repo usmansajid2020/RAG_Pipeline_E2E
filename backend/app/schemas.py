@@ -12,6 +12,24 @@ class DocumentSummary(BaseModel):
     duplicate: bool = False
 
 
+class DocumentChunk(BaseModel):
+    chunk_index: int
+    text: str
+    section: str | None = None
+    page_number: int | None = None
+    char_start: int | None = None
+    char_end: int | None = None
+
+
+class DocumentChunksResponse(BaseModel):
+    document_id: str
+    filename: str
+    total: int
+    limit: int
+    offset: int
+    chunks: list[DocumentChunk]
+
+
 class SourceCitation(BaseModel):
     document_id: str
     filename: str
