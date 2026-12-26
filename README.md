@@ -117,6 +117,7 @@ trade-offs, [docs/evaluation.md](docs/evaluation.md) for evaluation, and
 | --- | --- |
 | `POST /api/documents` | Ingest one PDF/DOCX/Markdown/text file |
 | `GET /api/documents` | List indexed documents |
+| `GET /api/stats` | Corpus statistics: document/chunk totals, chunks per document, counts by content type, embedding models, ingestion range |
 | `GET /api/documents/{id}/chunks` | Indexed chunks in order with section/page/offset provenance; `limit` (1–200, default 50) and `offset` pagination |
 | `DELETE /api/documents/{id}` | Delete a document and its chunks |
 | `POST /api/ask` | Ask a question; optional `top_k`, `document_ids`, `filenames`, `min_score` |
@@ -146,6 +147,7 @@ count; page through with `limit`/`offset`):
 
 ```sh
 curl "http://localhost:8000/api/documents/<document-id>/chunks?limit=20&offset=0"
+curl http://localhost:8000/api/stats
 ```
 
 ```sh

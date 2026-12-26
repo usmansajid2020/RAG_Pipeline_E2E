@@ -19,12 +19,13 @@ from app.providers import Provider, create_provider
 from app.schemas import (
     AskRequest,
     AskResponse,
+    CorpusStats,
     DocumentChunksResponse,
     DocumentSummary,
     SearchRequest,
     SearchResponse,
 )
-from app.service import RagService
+from app.service import RagService, corpus_stats
 from app.vector_store import InMemoryVectorStore, QdrantStore, VectorStore
 
 logger = logging.getLogger("fieldnotes.api")
@@ -126,6 +127,15 @@ def create_app(
             return await run_in_threadpool(request.app.state.rag.store.list_documents)
         except UPSTREAM_ERRORS as error:
             raise _upstream_error() from error
+
+    @application.get("/api/stats", response_model=CorpusStats, tags=["Documents"])
+    async def corpus_statistics(request: Request):
+        """Corpus size and composition: documents, chunks, types, models."""
+        try:
+            documents = await run_in_threadpool(request.app.state.rag.store.list_documents)
+        except UPSTREAM_ERRORS as error:
+            raise _upstream_error() from error
+        return corpus_stats(documents)
 
     @application.post("/api/documents", response_model=DocumentSummary, tags=["Documents"])
     async def upload_document(request: Request, file: Annotated[UploadFile, File()]):

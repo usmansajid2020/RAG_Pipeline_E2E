@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.0
+
+- `GET /api/stats`: corpus statistics — document and chunk totals,
+  average/min/max chunks per document, document and chunk counts by
+  content type, embedding models in use, and oldest/newest ingestion
+  timestamps. Computed from document summaries, so both the in-memory
+  and Qdrant stores report identical figures; an empty corpus returns
+  zeroes and nulls rather than an error.
+
 ## 1.3.0
 
 - `GET /api/documents/{id}/chunks`: a document's indexed chunks in order
