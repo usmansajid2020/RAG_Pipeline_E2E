@@ -25,6 +25,39 @@ def content_hash(segments: list[ParsedSegment]) -> str:
     return digest.hexdigest()
 
 
+def corpus_stats(documents: list[dict]) -> dict:
+    """Aggregate document summaries into corpus-level statistics.
+
+    Works from ``list_documents`` output alone, so both vector stores
+    report identical stats without extra store queries.
+    """
+    chunk_counts = [int(doc.get("chunks") or 0) for doc in documents]
+    total_chunks = sum(chunk_counts)
+    by_type_docs: dict[str, int] = {}
+    by_type_chunks: dict[str, int] = {}
+    for doc, chunks in zip(documents, chunk_counts, strict=True):
+        content_type = doc.get("content_type") or "application/octet-stream"
+        by_type_docs[content_type] = by_type_docs.get(content_type, 0) + 1
+        by_type_chunks[content_type] = by_type_chunks.get(content_type, 0) + chunks
+    ingested = sorted(doc["ingested_at"] for doc in documents if doc.get("ingested_at"))
+    return {
+        "documents": len(documents),
+        "total_chunks": total_chunks,
+        "average_chunks_per_document": round(total_chunks / len(documents), 2)
+        if documents
+        else 0.0,
+        "min_chunks_per_document": min(chunk_counts) if chunk_counts else None,
+        "max_chunks_per_document": max(chunk_counts) if chunk_counts else None,
+        "documents_by_content_type": dict(sorted(by_type_docs.items())),
+        "chunks_by_content_type": dict(sorted(by_type_chunks.items())),
+        "embedding_models": sorted(
+            {doc["embedding_model"] for doc in documents if doc.get("embedding_model")}
+        ),
+        "oldest_ingested_at": ingested[0] if ingested else None,
+        "newest_ingested_at": ingested[-1] if ingested else None,
+    }
+
+
 class RagService:
     def __init__(self, settings: Settings, provider: Provider, store: VectorStore):
         self.settings = settings

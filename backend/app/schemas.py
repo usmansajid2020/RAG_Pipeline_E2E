@@ -96,3 +96,16 @@ class SearchResponse(BaseModel):
     meets_threshold: bool
     latency_ms: float
     retrieval: RetrievalDiagnostics
+
+
+class CorpusStats(BaseModel):
+    documents: int
+    total_chunks: int
+    average_chunks_per_document: float
+    min_chunks_per_document: int | None = None
+    max_chunks_per_document: int | None = None
+    documents_by_content_type: dict[str, int] = Field(default_factory=dict)
+    chunks_by_content_type: dict[str, int] = Field(default_factory=dict)
+    embedding_models: list[str] = Field(default_factory=list)
+    oldest_ingested_at: str | None = None
+    newest_ingested_at: str | None = None

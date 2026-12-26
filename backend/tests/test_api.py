@@ -368,3 +368,37 @@ def test_document_chunks_unknown_document_and_bad_pagination():
         for params in ({"limit": 0}, {"limit": 201}, {"offset": -1}):
             response = client.get("/api/documents/any-id/chunks", params=params)
             assert response.status_code == 422
+
+
+def test_stats_empty_corpus():
+    client, _ = build_client()
+    with client:
+        response = client.get("/api/stats")
+        assert response.status_code == 200
+        stats = response.json()
+        assert stats["documents"] == 0
+        assert stats["total_chunks"] == 0
+        assert stats["average_chunks_per_document"] == 0.0
+        assert stats["min_chunks_per_document"] is None
+        assert stats["max_chunks_per_document"] is None
+        assert stats["documents_by_content_type"] == {}
+        assert stats["embedding_models"] == []
+        assert stats["oldest_ingested_at"] is None
+
+
+def test_stats_after_upload_and_delete():
+    client, _ = build_client()
+    with client:
+        uploaded = client.post(
+            "/api/documents",
+            files={"file": ("policy.txt", "Retention is seven years.", "text/plain")},
+        )
+        assert uploaded.status_code == 200
+        stats = client.get("/api/stats").json()
+        assert stats["documents"] == 1
+        assert stats["total_chunks"] == uploaded.json()["chunks"]
+        assert stats["documents_by_content_type"] == {"text/plain": 1}
+        assert stats["chunks_by_content_type"] == {"text/plain": stats["total_chunks"]}
+        assert stats["min_chunks_per_document"] == stats["max_chunks_per_document"]
+        client.delete(f"/api/documents/{uploaded.json()['id']}")
+        assert client.get("/api/stats").json()["documents"] == 0

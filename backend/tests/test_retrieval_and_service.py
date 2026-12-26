@@ -144,3 +144,35 @@ def test_evaluation_metrics_include_mrr_and_abstention():
     assert summary["mean_reciprocal_rank"] == 0.5
     assert summary["abstention_accuracy"] == 1.0
     assert summary["citation_validity_rate"] == 1.0
+
+
+def test_corpus_stats_aggregation():
+    from app.service import corpus_stats
+
+    stats = corpus_stats(
+        [
+            {
+                "chunks": 4,
+                "content_type": "text/plain",
+                "embedding_model": "m1",
+                "ingested_at": "2026-01-02T00:00:00+00:00",
+            },
+            {
+                "chunks": 2,
+                "content_type": "application/pdf",
+                "embedding_model": "m1",
+                "ingested_at": "2026-01-01T00:00:00+00:00",
+            },
+            {"chunks": 3, "content_type": "text/plain", "embedding_model": "m2"},
+        ]
+    )
+    assert stats["documents"] == 3
+    assert stats["total_chunks"] == 9
+    assert stats["average_chunks_per_document"] == 3.0
+    assert stats["min_chunks_per_document"] == 2
+    assert stats["max_chunks_per_document"] == 4
+    assert stats["documents_by_content_type"] == {"application/pdf": 1, "text/plain": 2}
+    assert stats["chunks_by_content_type"] == {"application/pdf": 2, "text/plain": 7}
+    assert stats["embedding_models"] == ["m1", "m2"]
+    assert stats["oldest_ingested_at"].startswith("2026-01-01")
+    assert stats["newest_ingested_at"].startswith("2026-01-02")
