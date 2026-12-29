@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.5.0
+
+- Complete document CRUD: `GET /api/documents/{id}` returns one
+  document's summary, and `PUT /api/documents/{id}` replaces a
+  document's content and re-indexes it under the same ID, so
+  `document_ids` filters keep working when a source file changes.
+  `ingested_at` is preserved, a new `updated_at` field records the last
+  replace, identical content is a no-op (`duplicate: true`), content
+  already indexed as a different document returns 409, and unknown IDs
+  return 404. Embedding runs before the store is touched, and the
+  Qdrant store writes new points before deleting the old ones, so a
+  failed replace leaves the previous version indexed. Adds a
+  `fieldnotes_documents_replaced_total` metric.
+
 ## 1.4.0
 
 - `GET /api/stats`: corpus statistics — document and chunk totals,

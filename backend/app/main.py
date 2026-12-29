@@ -25,7 +25,7 @@ from app.schemas import (
     SearchRequest,
     SearchResponse,
 )
-from app.service import RagService, corpus_stats
+from app.service import DuplicateDocumentError, RagService, corpus_stats
 from app.vector_store import InMemoryVectorStore, QdrantStore, VectorStore
 
 logger = logging.getLogger("fieldnotes.api")
@@ -78,7 +78,7 @@ def create_app(
         CORSMiddleware,
         allow_origins=config.cors_origins,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "DELETE"],
+        allow_methods=["GET", "POST", "PUT", "DELETE"],
         allow_headers=["Content-Type", "X-Request-ID"],
         expose_headers=["X-Request-ID", "X-Response-Time-MS"],
     )
@@ -137,8 +137,7 @@ def create_app(
             raise _upstream_error() from error
         return corpus_stats(documents)
 
-    @application.post("/api/documents", response_model=DocumentSummary, tags=["Documents"])
-    async def upload_document(request: Request, file: Annotated[UploadFile, File()]):
+    async def _parse_upload(file: UploadFile):
         filename = Path((file.filename or "").replace("\\", "/")).name
         if not filename:
             raise HTTPException(status_code=400, detail="A filename is required.")
@@ -152,7 +151,11 @@ def create_app(
                 max_docx_uncompressed_bytes=config.max_docx_uncompressed_bytes,
             )
         )
-        content_type = file.content_type or "application/octet-stream"
+        return filename, file.content_type or "application/octet-stream", segments
+
+    @application.post("/api/documents", response_model=DocumentSummary, tags=["Documents"])
+    async def upload_document(request: Request, file: Annotated[UploadFile, File()]):
+        filename, content_type, segments = await _parse_upload(file)
         try:
             document = await request.app.state.rag.ingest_segments(filename, content_type, segments)
         except ValueError as error:
@@ -192,6 +195,54 @@ def create_app(
         if page is None:
             raise HTTPException(status_code=404, detail="Document not found.")
         return page
+
+    @application.get(
+        "/api/documents/{document_id}", response_model=DocumentSummary, tags=["Documents"]
+    )
+    async def get_document(request: Request, document_id: str):
+        """One document's summary by ID; 404 for unknown IDs."""
+        try:
+            document = await run_in_threadpool(
+                request.app.state.rag.store.get_document, document_id
+            )
+        except UPSTREAM_ERRORS as error:
+            raise _upstream_error() from error
+        if document is None:
+            raise HTTPException(status_code=404, detail="Document not found.")
+        return document
+
+    @application.put(
+        "/api/documents/{document_id}", response_model=DocumentSummary, tags=["Documents"]
+    )
+    async def replace_document(
+        request: Request, document_id: str, file: Annotated[UploadFile, File()]
+    ):
+        """Replace a document's content and re-index it under the same ID.
+
+        Use this when a source file changes: citations and filters keyed
+        by document ID keep working, ``ingested_at`` is preserved and
+        ``updated_at`` moves. Identical content is a no-op
+        (``duplicate: true``); content already indexed as a different
+        document returns 409; unknown IDs return 404.
+        """
+        filename, content_type, segments = await _parse_upload(file)
+        try:
+            document = await request.app.state.rag.replace_document(
+                document_id, filename, content_type, segments
+            )
+        except DuplicateDocumentError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        except UPSTREAM_ERRORS as error:
+            raise _upstream_error() from error
+        if document is None:
+            raise HTTPException(status_code=404, detail="Document not found.")
+        if document.get("duplicate"):
+            request.app.state.metrics.duplicate_documents += 1
+        else:
+            request.app.state.metrics.documents_replaced += 1
+        return document
 
     @application.delete("/api/documents/{document_id}", status_code=204, tags=["Documents"])
     async def delete_document(request: Request, document_id: str):

@@ -59,7 +59,8 @@ def test_qdrant_rest_store_ingests_searches_lists_and_deletes():
                 json={
                     "result": {
                         "points": [
-                            {"payload": point["payload"]} for point in found[: query["limit"]]
+                            {"id": point["id"], "payload": point["payload"]}
+                            for point in found[: query["limit"]]
                         ],
                         "next_page_offset": None,
                     }
@@ -68,8 +69,12 @@ def test_qdrant_rest_store_ingests_searches_lists_and_deletes():
         if path.endswith("/points/delete"):
             import json
 
-            target = json.loads(request.read())["filter"]["must"][0]["match"]["any"][0]
-            points[:] = [point for point in points if point["payload"]["document_id"] != target]
+            body = json.loads(request.read())
+            if "points" in body:
+                points[:] = [point for point in points if point["id"] not in body["points"]]
+            else:
+                target = body["filter"]["must"][0]["match"]["any"][0]
+                points[:] = [point for point in points if point["payload"]["document_id"] != target]
             return httpx.Response(200, json={"result": {"status": "completed"}})
         raise AssertionError(f"Unexpected Qdrant REST request: {request.method} {path}")
 
@@ -101,6 +106,7 @@ def test_qdrant_rest_store_ingests_searches_lists_and_deletes():
                 "char_end": 0,
                 "content_hash": "abc123",
                 "ingested_at": None,
+                "updated_at": None,
                 "embedding_model": None,
             },
             0.9,
@@ -114,6 +120,7 @@ def test_qdrant_rest_store_ingests_searches_lists_and_deletes():
             "chunks": 1,
             "content_hash": "abc123",
             "ingested_at": None,
+            "updated_at": None,
             "embedding_model": None,
             "duplicate": False,
         }
@@ -137,6 +144,27 @@ def test_qdrant_rest_store_ingests_searches_lists_and_deletes():
         ],
     }
     assert store.get_document_chunks("missing") is None
+    assert store.get_document("doc-1")["filename"] == "guide.txt"
+    assert store.get_document("missing") is None
+    assert store.replace_document(
+        "doc-1",
+        "guide-v2.txt",
+        "text/plain",
+        [TextChunk("updated retention policy"), TextChunk("second chunk")],
+        [[1.0, 0.0], [0.0, 1.0]],
+        content_hash="def456",
+        ingested_at="2026-12-29T00:00:00+00:00",
+        updated_at="2026-12-29T01:00:00+00:00",
+    )
+    replaced = store.get_document("doc-1")
+    assert replaced["filename"] == "guide-v2.txt"
+    assert replaced["chunks"] == 2
+    assert replaced["content_hash"] == "def456"
+    assert replaced["updated_at"] == "2026-12-29T01:00:00+00:00"
+    assert store.find_document_by_hash("abc123") is None
+    assert not store.replace_document(
+        "missing", "x.txt", "text/plain", [TextChunk("nope")], [[1.0, 0.0]]
+    )
     assert store.delete_document("doc-1")
     assert not store.delete_document("doc-1")
     store.close()
@@ -167,3 +195,39 @@ def test_in_memory_document_chunks_are_ordered_paginated_and_scoped():
     assert page["chunks"][1]["page_number"] == 2
     assert store.get_document_chunks("doc-1", offset=99)["chunks"] == []
     assert store.get_document_chunks("missing") is None
+
+
+def test_in_memory_replace_document_swaps_chunks_under_same_id():
+    store = InMemoryVectorStore()
+    store.upsert_chunks(
+        "doc-1",
+        "guide.txt",
+        "text/plain",
+        [TextChunk("old text")],
+        [[1.0, 0.0]],
+        content_hash="old",
+        ingested_at="2026-12-29T00:00:00+00:00",
+        updated_at="2026-12-29T00:00:00+00:00",
+    )
+    store.upsert_chunks("doc-2", "other.txt", "text/plain", [TextChunk("keep me")], [[0.5, 0.5]])
+
+    assert store.replace_document(
+        "doc-1",
+        "guide.txt",
+        "text/plain",
+        [TextChunk("new text"), TextChunk("more new text")],
+        [[0.0, 1.0], [1.0, 1.0]],
+        content_hash="new",
+        ingested_at="2026-12-29T00:00:00+00:00",
+        updated_at="2026-12-29T02:00:00+00:00",
+    )
+    document = store.get_document("doc-1")
+    assert document["chunks"] == 2
+    assert document["content_hash"] == "new"
+    assert document["updated_at"] == "2026-12-29T02:00:00+00:00"
+    texts = [chunk["text"] for chunk in store.get_document_chunks("doc-1")["chunks"]]
+    assert texts == ["new text", "more new text"]
+    assert store.get_document("doc-2")["chunks"] == 1
+    assert not store.replace_document(
+        "missing", "x.txt", "text/plain", [TextChunk("nope")], [[1.0, 0.0]]
+    )

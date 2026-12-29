@@ -20,6 +20,7 @@ def _summary_from_payload(payload: Payload, chunks: int) -> dict:
         "chunks": chunks,
         "content_hash": payload.get("content_hash"),
         "ingested_at": payload.get("ingested_at"),
+        "updated_at": payload.get("updated_at"),
         "embedding_model": payload.get("embedding_model"),
         "duplicate": False,
     }
@@ -83,6 +84,22 @@ class VectorStore(Protocol):
         self, document_id: str, *, limit: int = 50, offset: int = 0
     ) -> dict | None: ...
 
+    def get_document(self, document_id: str) -> dict | None: ...
+
+    def replace_document(
+        self,
+        document_id: str,
+        filename: str,
+        content_type: str,
+        chunks: list[TextChunk],
+        embeddings: list[list[float]],
+        *,
+        content_hash: str | None = None,
+        ingested_at: str | None = None,
+        updated_at: str | None = None,
+        embedding_model: str | None = None,
+    ) -> bool: ...
+
     def delete_document(self, document_id: str) -> bool: ...
 
     def close(self) -> None: ...
@@ -97,6 +114,7 @@ def _payload_for(
     content_hash: str | None,
     ingested_at: str | None,
     embedding_model: str | None,
+    updated_at: str | None = None,
 ) -> Payload:
     return {
         "document_id": document_id,
@@ -110,6 +128,7 @@ def _payload_for(
         "char_end": chunk.char_end,
         "content_hash": content_hash,
         "ingested_at": ingested_at,
+        "updated_at": updated_at,
         "embedding_model": embedding_model,
     }
 
@@ -148,6 +167,7 @@ class InMemoryVectorStore:
                     metadata.get("content_hash"),
                     metadata.get("ingested_at"),
                     metadata.get("embedding_model"),
+                    metadata.get("updated_at"),
                 ),
                 list(embedding),
             )
@@ -190,6 +210,39 @@ class InMemoryVectorStore:
             payload for payload, _ in self.points if payload.get("document_id") == document_id
         ]
         return _chunk_page(payloads, limit, offset)
+
+    def get_document(self, document_id: str) -> dict | None:
+        for document in self.list_documents():
+            if document["id"] == document_id:
+                return document
+        return None
+
+    def replace_document(self, document_id, filename, content_type, chunks, embeddings, **metadata):
+        if len(chunks) != len(embeddings) or not embeddings:
+            raise ValueError("Every indexed chunk must have exactly one embedding.")
+        if not any(payload.get("document_id") == document_id for payload, _ in self.points):
+            return False
+        replacement = [
+            (
+                _payload_for(
+                    document_id,
+                    filename,
+                    content_type,
+                    index,
+                    chunk,
+                    metadata.get("content_hash"),
+                    metadata.get("ingested_at"),
+                    metadata.get("embedding_model"),
+                    metadata.get("updated_at"),
+                ),
+                list(embedding),
+            )
+            for index, (chunk, embedding) in enumerate(zip(chunks, embeddings, strict=True))
+        ]
+        self.points = [
+            point for point in self.points if point[0].get("document_id") != document_id
+        ] + replacement
+        return True
 
     def delete_document(self, document_id: str) -> bool:
         before = len(self.points)
@@ -260,11 +313,13 @@ class QdrantStore:
             conditions.append({"key": "content_hash", "match": {"value": content_hash}})
         return {"must": conditions} if conditions else None
 
-    def upsert_chunks(self, document_id, filename, content_type, chunks, embeddings, **metadata):
+    def _validate_embeddings(self, chunks, embeddings) -> None:
         if len(chunks) != len(embeddings) or not embeddings:
             raise ValueError("Every indexed chunk must have exactly one embedding.")
         if any(len(embedding) != len(embeddings[0]) for embedding in embeddings):
             raise ValueError("All chunk embeddings must have the same vector dimension.")
+
+    def _upsert_points(self, document_id, filename, content_type, chunks, embeddings, metadata):
         self._ensure_collection(len(embeddings[0]))
         points = [
             {
@@ -279,6 +334,7 @@ class QdrantStore:
                     metadata.get("content_hash"),
                     metadata.get("ingested_at"),
                     metadata.get("embedding_model"),
+                    metadata.get("updated_at"),
                 ),
             }
             for index, (chunk, embedding) in enumerate(zip(chunks, embeddings, strict=True))
@@ -289,6 +345,10 @@ class QdrantStore:
                 params={"wait": "true"},
                 json={"points": points[start : start + 128]},
             ).raise_for_status()
+
+    def upsert_chunks(self, document_id, filename, content_type, chunks, embeddings, **metadata):
+        self._validate_embeddings(chunks, embeddings)
+        self._upsert_points(document_id, filename, content_type, chunks, embeddings, metadata)
 
     def search(self, embedding, limit, *, document_ids=None, filenames=None):
         response = self._collection_response()
@@ -372,6 +432,50 @@ class QdrantStore:
             )
         ]
         return _chunk_page(payloads, limit, offset)
+
+    def get_document(self, document_id: str) -> dict | None:
+        response = self._collection_response()
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        points = list(
+            self._scroll(query_filter=self._filter(document_ids=[document_id]), limit=256)
+        )
+        if not points:
+            return None
+        return _summary_from_payload(points[0].get("payload") or {}, len(points))
+
+    def replace_document(self, document_id, filename, content_type, chunks, embeddings, **metadata):
+        """Swap a document's chunks in place, keeping its ID.
+
+        New points are written before the old point IDs are deleted, so a
+        failed write leaves the previous version indexed. The swap is not
+        transactional: if deleting the old points fails after the write,
+        both versions are present until the document is replaced again or
+        deleted.
+        """
+        self._validate_embeddings(chunks, embeddings)
+        response = self._collection_response()
+        if response.status_code == 404:
+            return False
+        response.raise_for_status()
+        old_ids = [
+            point["id"]
+            for point in self._scroll(
+                query_filter=self._filter(document_ids=[document_id]), limit=256
+            )
+            if point.get("id") is not None
+        ]
+        if not old_ids:
+            return False
+        self._upsert_points(document_id, filename, content_type, chunks, embeddings, metadata)
+        for start in range(0, len(old_ids), 256):
+            self.client.post(
+                f"/collections/{self.collection_name}/points/delete",
+                params={"wait": "true"},
+                json={"points": old_ids[start : start + 256]},
+            ).raise_for_status()
+        return True
 
     def delete_document(self, document_id: str) -> bool:
         response = self._collection_response()
