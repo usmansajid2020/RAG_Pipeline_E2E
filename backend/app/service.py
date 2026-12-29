@@ -16,6 +16,10 @@ from app.vector_store import VectorStore
 ABSTENTION = "The uploaded documents do not provide enough information to answer that."
 
 
+class DuplicateDocumentError(ValueError):
+    """Replacement content already exists as a different document."""
+
+
 def content_hash(segments: list[ParsedSegment]) -> str:
     digest = hashlib.sha256()
     for segment in segments:
@@ -72,6 +76,35 @@ class RagService:
         if existing:
             return {**existing, "duplicate": True}
 
+        chunks, embeddings = await self._chunk_and_embed(segments)
+        document_id = str(uuid4())
+        ingested_at = datetime.now(UTC).isoformat()
+        await run_in_threadpool(
+            lambda: self.store.upsert_chunks(
+                document_id,
+                filename,
+                content_type,
+                chunks,
+                embeddings,
+                content_hash=digest,
+                ingested_at=ingested_at,
+                updated_at=ingested_at,
+                embedding_model=self.provider.embedding_model,
+            )
+        )
+        return {
+            "id": document_id,
+            "filename": filename,
+            "content_type": content_type,
+            "chunks": len(chunks),
+            "content_hash": digest,
+            "ingested_at": ingested_at,
+            "updated_at": ingested_at,
+            "embedding_model": self.provider.embedding_model,
+            "duplicate": False,
+        }
+
+    async def _chunk_and_embed(self, segments: list[ParsedSegment]):
         chunks = split_segments(
             segments,
             chunk_size=self.settings.chunk_size,
@@ -85,27 +118,61 @@ class RagService:
                 f"({self.settings.max_document_chunks})."
             )
         embeddings = await self.provider.embed([chunk.text for chunk in chunks])
-        document_id = str(uuid4())
-        ingested_at = datetime.now(UTC).isoformat()
-        await run_in_threadpool(
-            lambda: self.store.upsert_chunks(
+        return chunks, embeddings
+
+    async def replace_document(
+        self,
+        document_id: str,
+        filename: str,
+        content_type: str,
+        segments: list[ParsedSegment],
+    ) -> dict | None:
+        """Re-index a document under its existing ID, or None if unknown.
+
+        The original ``ingested_at`` is preserved and ``updated_at`` moves
+        to now. Replacing with identical content is a no-op reported as
+        ``duplicate``; content that already exists as a different document
+        raises :class:`DuplicateDocumentError` so one text never lives
+        under two IDs. Embedding happens before the store is touched, so
+        a provider failure leaves the previous version indexed.
+        """
+        existing = await run_in_threadpool(self.store.get_document, document_id)
+        if existing is None:
+            return None
+        digest = content_hash(segments)
+        if digest == existing.get("content_hash"):
+            return {**existing, "duplicate": True}
+        clash = await run_in_threadpool(self.store.find_document_by_hash, digest)
+        if clash is not None and clash["id"] != document_id:
+            raise DuplicateDocumentError(
+                "That content is already indexed as a different document "
+                f"({clash['filename']}); delete it first or keep this document unchanged."
+            )
+        chunks, embeddings = await self._chunk_and_embed(segments)
+        updated_at = datetime.now(UTC).isoformat()
+        replaced = await run_in_threadpool(
+            lambda: self.store.replace_document(
                 document_id,
                 filename,
                 content_type,
                 chunks,
                 embeddings,
                 content_hash=digest,
-                ingested_at=ingested_at,
+                ingested_at=existing.get("ingested_at"),
+                updated_at=updated_at,
                 embedding_model=self.provider.embedding_model,
             )
         )
+        if not replaced:
+            return None
         return {
             "id": document_id,
             "filename": filename,
             "content_type": content_type,
             "chunks": len(chunks),
             "content_hash": digest,
-            "ingested_at": ingested_at,
+            "ingested_at": existing.get("ingested_at"),
+            "updated_at": updated_at,
             "embedding_model": self.provider.embedding_model,
             "duplicate": False,
         }
@@ -253,4 +320,4 @@ class RagService:
 
 
 # Kept for callers that imported the helper from the service in earlier versions.
-__all__ = ["RagService", "content_hash", "split_text"]
+__all__ = ["DuplicateDocumentError", "RagService", "content_hash", "split_text"]

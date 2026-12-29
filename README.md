@@ -119,6 +119,8 @@ trade-offs, [docs/evaluation.md](docs/evaluation.md) for evaluation, and
 | `GET /api/documents` | List indexed documents |
 | `GET /api/stats` | Corpus statistics: document/chunk totals, chunks per document, counts by content type, embedding models, ingestion range |
 | `GET /api/documents/{id}/chunks` | Indexed chunks in order with section/page/offset provenance; `limit` (1–200, default 50) and `offset` pagination |
+| `GET /api/documents/{id}` | One document's summary by ID |
+| `PUT /api/documents/{id}` | Replace a document's content and re-index it under the same ID |
 | `DELETE /api/documents/{id}` | Delete a document and its chunks |
 | `POST /api/ask` | Ask a question; optional `top_k`, `document_ids`, `filenames`, `min_score` |
 | `POST /api/search` | Ranked passages and retrieval diagnostics only, no chat-model call; same optional filters as `/api/ask` |
@@ -148,6 +150,19 @@ count; page through with `limit`/`offset`):
 ```sh
 curl "http://localhost:8000/api/documents/<document-id>/chunks?limit=20&offset=0"
 curl http://localhost:8000/api/stats
+```
+
+When a source file changes, replace it in place instead of deleting and
+re-uploading: the document keeps its ID (so `document_ids` filters keep
+working), `ingested_at` is preserved and `updated_at` moves. Replacing
+with identical content is a no-op (`duplicate: true`); content already
+indexed as a different document returns 409 so one text never lives
+under two IDs:
+
+```sh
+curl -X PUT -F "file=@samples/security-baseline.md" \
+  http://localhost:8000/api/documents/<document-id>
+curl http://localhost:8000/api/documents/<document-id>
 ```
 
 ```sh

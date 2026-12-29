@@ -72,6 +72,7 @@ class MemoryStore:
                     "char_end": chunk.char_end,
                     "content_hash": metadata.get("content_hash"),
                     "ingested_at": metadata.get("ingested_at"),
+                    "updated_at": metadata.get("updated_at"),
                     "embedding_model": metadata.get("embedding_model"),
                 },
                 embedding,
@@ -108,6 +109,11 @@ class MemoryStore:
                     "filename": payload["filename"],
                     "content_type": payload["content_type"],
                     "chunks": 0,
+                    "content_hash": payload.get("content_hash"),
+                    "ingested_at": payload.get("ingested_at"),
+                    "updated_at": payload.get("updated_at"),
+                    "embedding_model": payload.get("embedding_model"),
+                    "duplicate": False,
                 },
             )
             summary["chunks"] += 1
@@ -138,6 +144,19 @@ class MemoryStore:
                 for payload in payloads[offset : offset + limit]
             ],
         }
+
+    def get_document(self, document_id):
+        for document in self.list_documents():
+            if document["id"] == document_id:
+                return document
+        return None
+
+    def replace_document(self, document_id, filename, content_type, chunks, embeddings, **metadata):
+        if self.get_document(document_id) is None:
+            return False
+        self.delete_document(document_id)
+        self.upsert_chunks(document_id, filename, content_type, chunks, embeddings, **metadata)
+        return True
 
     def delete_document(self, document_id):
         original_count = len(self.points)
@@ -402,3 +421,87 @@ def test_stats_after_upload_and_delete():
         assert stats["min_chunks_per_document"] == stats["max_chunks_per_document"]
         client.delete(f"/api/documents/{uploaded.json()['id']}")
         assert client.get("/api/stats").json()["documents"] == 0
+
+
+def test_get_and_replace_document_keeps_id_and_reindexes():
+    client, _ = build_client()
+    with client:
+        uploaded = client.post(
+            "/api/documents",
+            files={
+                "file": (
+                    "policy.txt",
+                    "The employee record retention period is seven years.",
+                    "text/plain",
+                )
+            },
+        ).json()
+
+        fetched = client.get(f"/api/documents/{uploaded['id']}")
+        assert fetched.status_code == 200
+        assert fetched.json()["filename"] == "policy.txt"
+        assert fetched.json()["ingested_at"] == uploaded["ingested_at"]
+        assert client.get("/api/documents/no-such-id").status_code == 404
+
+        replaced = client.put(
+            f"/api/documents/{uploaded['id']}",
+            files={
+                "file": (
+                    "policy-v2.txt",
+                    "Security incidents must be reported within one day.",
+                    "text/plain",
+                )
+            },
+        )
+        assert replaced.status_code == 200
+        body = replaced.json()
+        assert body["id"] == uploaded["id"]
+        assert body["filename"] == "policy-v2.txt"
+        assert body["content_hash"] != uploaded["content_hash"]
+        assert body["ingested_at"] == uploaded["ingested_at"]
+        assert body["updated_at"] >= uploaded["updated_at"]
+        assert body["duplicate"] is False
+
+        # Old content is gone from the index; new content is searchable.
+        chunks = client.get(f"/api/documents/{uploaded['id']}/chunks").json()
+        assert "Security incidents" in chunks["chunks"][0]["text"]
+        search = client.post("/api/search", json={"query": "security incidents reported"})
+        assert search.json()["sources"][0]["document_id"] == uploaded["id"]
+        assert len(client.get("/api/documents").json()) == 1
+
+
+def test_replace_document_noop_conflict_and_unknown_id():
+    client, _ = build_client()
+    with client:
+        first = client.post(
+            "/api/documents",
+            files={"file": ("a.txt", "Retention is seven years.", "text/plain")},
+        ).json()
+        second = client.post(
+            "/api/documents",
+            files={"file": ("b.txt", "Security reporting is mandatory.", "text/plain")},
+        ).json()
+
+        same = client.put(
+            f"/api/documents/{first['id']}",
+            files={"file": ("a.txt", "Retention is seven years.", "text/plain")},
+        )
+        assert same.status_code == 200
+        assert same.json()["duplicate"] is True
+        assert same.json()["updated_at"] == first["updated_at"]
+
+        clash = client.put(
+            f"/api/documents/{first['id']}",
+            files={"file": ("copy.txt", "Security reporting is mandatory.", "text/plain")},
+        )
+        assert clash.status_code == 409
+        assert "b.txt" in clash.json()["detail"]
+        # The failed replace left the original document untouched.
+        assert client.get(f"/api/documents/{first['id']}").json()["filename"] == "a.txt"
+        assert client.get(f"/api/documents/{second['id']}").status_code == 200
+
+        missing = client.put(
+            "/api/documents/no-such-id",
+            files={"file": ("x.txt", "Anything at all.", "text/plain")},
+        )
+        assert missing.status_code == 404

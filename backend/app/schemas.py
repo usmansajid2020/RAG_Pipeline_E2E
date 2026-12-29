@@ -8,6 +8,7 @@ class DocumentSummary(BaseModel):
     chunks: int
     content_hash: str | None = None
     ingested_at: str | None = None
+    updated_at: str | None = None
     embedding_model: str | None = None
     duplicate: bool = False
 

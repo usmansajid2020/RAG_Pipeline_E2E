@@ -22,6 +22,7 @@ class Metrics:
         self.ask_latency_seconds_total = 0.0
         self.ask_requests = 0
         self.documents_ingested = 0
+        self.documents_replaced = 0
         self.duplicate_documents = 0
 
     def observe_request(self, method: str, path: str, status: int, duration: float) -> None:
@@ -53,6 +54,9 @@ class Metrics:
                 "# HELP fieldnotes_documents_ingested_total Documents indexed by this process.",
                 "# TYPE fieldnotes_documents_ingested_total counter",
                 f"fieldnotes_documents_ingested_total {self.documents_ingested}",
+                "# HELP fieldnotes_documents_replaced_total Documents re-indexed in place.",
+                "# TYPE fieldnotes_documents_replaced_total counter",
+                f"fieldnotes_documents_replaced_total {self.documents_replaced}",
                 "# HELP fieldnotes_duplicate_documents_total Duplicate uploads detected.",
                 "# TYPE fieldnotes_duplicate_documents_total counter",
                 f"fieldnotes_duplicate_documents_total {self.duplicate_documents}",

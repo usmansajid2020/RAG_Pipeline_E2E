@@ -79,6 +79,8 @@ confidence probabilities.
 | --- | --- |
 | `POST /api/documents` | Ingest one supported file; reports duplicates |
 | `GET /api/documents` | List documents with chunk counts and metadata |
+| `GET /api/documents/{id}` | One document's summary |
+| `PUT /api/documents/{id}` | Replace content, re-index under the same ID |
 | `DELETE /api/documents/{id}` | Remove a document and its chunks |
 | `POST /api/ask` | Ask a question, optionally filtered and thresholded |
 | `GET /api/health/live` | Process liveness |
